@@ -1,1 +1,6 @@
 data/*
+Freight_prediction_Venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.DS_Store

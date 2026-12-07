@@ -1,25 +1,64 @@
-# Freight Rate Prediction Challenge
+# Freight Rate Prediction — ML Assessment Solution
 
-See `Freight_Rate_ML_Assessment.pdf` for the assessment instructions.
+End-to-end freight load rate prediction pipeline (`posted_rate` in USD) for Spotter AI.
 
-## What to do
+## Key Modeling & Validation Highlights
 
-1. Train and validate your model using `data/train_test.csv`.
-2. Predict every load in `data/validation.csv`. Each load has a unique `load_id`.
-3. Fill the matching `predicted_rate` values in `data/validation_predictions_template.csv` and save it as `validation_predictions.csv`.
-4. Predict every row in `data/december_chart_inputs.csv` by filling its `predicted_rate` column.
-5. Install the scorer requirements and run:
+- **Target & Metric Alignment:** Models `log(posted_rate / distance)` (log rate-per-mile) to stabilize variance across 70–3,440 mile hauls and align with relative error metrics, reporting MAPE, MdAPE, MAE, and RMSE in dollars.
+- **Data Cleaning (`src/features.py`):**
+  - Corrects sign-flipped negative `weight` rows via `abs(weight)` + indicator flag (`weight_was_negative`), and imputes missing weights using **training-fold** per-equipment medians.
+  - Imputes missing `market_index` via same-date mean (nearest-date fallback) while preserving raw and daily-mean signals.
+  - **Excludes `quote_signal`** from all predictive models after discovering it switches between near-exact target proxy (Months 1–3, 6, 9), inverted formula (Months 4, 5, 7, 10), and pure uncorrelated noise (Month 8 and Nov–Dec validation).
+  - Uses continuous `(pickup_lat, pickup_lon, delivery_lat, delivery_lon)` + geometric corridor features to generalize to the **8 unseen validation cities** (`12.06%` of validation rows).
+- **Time-Aware Validation (`src/validation.py`):** Evaluates every model across a **Primary 2-month holdout** (`Jan–Aug → Sep–Oct`), **4 Rolling-Origin folds** (`M6, M7, M8, M9–10`), and **disjoint 8-city Cold-Start & Time+Cold-Start splits** with hard assertions preventing temporal or city leakage.
+- **Model Architecture (`src/models.py`):** Two-stage **Hybrid Spline-Trend + Histogram GBDT Residual** model—Stage 1 extrapolates the `+6.1%/yr` secular trend and `+4.1%` Q1–Q3 quarter-end surge via regularized splines; Stage 2 learns non-linear 2D corridors and interactions via `HistGradientBoostingRegressor` on Stage-1 residuals (after in-fold trimming of `~1.4%` bimodal label outliers). Achieves **3.97% primary MAPE** (**1.45% clean-core MAPE**, **$49.42 core RMSE**) and **1.37% rolling-origin core MAPE**.
+- **December Chart Extrapolation:** `december-chart-inputs.csv` lacks `market_index`, `quote_signal`, and December training history. A dedicated **Date+Route Spline** (`include_market_index=False`) generates smooth weekly + Q4 quarter-end predictions (`$813.91–$854.07`, mean `$834.43`).
 
+## Setup & Data Placement
+
+Place the confidential assessment CSV files in `data/` (ignored by `.gitignore`):
+- `data/train-test.csv`
+- `data/validation.csv`
+- `data/validation-predictions-template.csv`
+- `data/december-chart-inputs.csv`
+
+Install dependencies:
 ```bash
 python -m pip install -r requirements.txt
-python score.py --predictions validation_predictions.csv --december-predictions data/december_chart_inputs.csv
 ```
 
-The scorer validates both files and creates `scorer_results/candidate_december.png`.
+## Run Instructions
 
-## Submit
+1. **Run the full reproducible pipeline** (cleaning, validation ladder, error analysis, final refit on all 48,000 training loads, and output validation; ~90–120s):
+   ```bash
+   python -m src.run
+   ```
+   *(Optional fast mode skipping rolling/cold-start folds: `python -m src.run --fast`, ~20s.)*
 
-- GitHub repository containing your code, dependencies, and run instructions
-- `validation_predictions.csv`
-- PDF or DOCX report containing your validation, data split approach and `candidate_december.png`
-- 2-3 minute Loom link
+2. **Verify outputs and generate the December chart with `score.py`:**
+   ```bash
+   python score.py --predictions validation_predictions.csv --december-predictions december_predictions.csv
+   ```
+
+## Repository Structure & Outputs
+
+```text
+├── src/
+│   ├── EDA.ipynb              # Hypothesis-driven EDA & diagnostics (plots -> outputs/eda/)
+│   ├── data.ipynb             # Cleaning audit & leak-free preprocessing verification
+│   ├── validation.ipynb       # Temporal & cold-start validation harness + guard tests
+│   ├── run.ipynb              # Interactive modeling ladder, error analysis & submission runner
+│   ├── features.py            # Stateless cleaning + fold-safe FeatureBuilder
+│   ├── validation.py          # Time, rolling-origin & cold-start splits + leakage assertions
+│   ├── models.py              # Baseline ladder, Spline Ridge & Hybrid Trend+GBDT models
+│   └── run.py                 # Single CLI entry point (`python -m src.run`)
+├── report/
+│   ├── Freight_Rate_Prediction_Report.pdf
+│   └── loom_script.md
+├── score.py
+├── requirements.txt
+├── validation_predictions.csv   # Generated: 12,000 rows (load_id,predicted_rate)
+├── december_predictions.csv     # Generated: 31 fixed December rows with predicted_rate
+└── scorer_results/
+    └── candidate_december.png   # Generated by score.py
+```
